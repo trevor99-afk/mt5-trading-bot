@@ -1,0 +1,54 @@
+# Bot settings (no secrets here: credentials go in secrets/, which git ignores).
+
+[account]
+broker = "Exness"
+mt5_server = "Exness-MT5TrialX"   # your DEMO server; login/password are never stored here
+type = "Standard"            # confirmed by owner 2026-11-24 (gold symbol XAUUSDm)
+currency = "USD"             # confirmed by owner 2026-11-24
+symbols = ["XAUUSDm", "EURUSDm"]
+commission_per_lot_side = 0.0  # USD per 1.00 lot per side (Standard: 0, Raw Spread: ~3.5)
+
+[execution]
+latency_ms = 250             # signal bar close -> order reaches the market
+max_wait_s = 60              # no tick within this time after a signal: signal expires
+max_quote_age_s = 300        # no entry if the last quote before the order is older (feed outage)
+slippage_points = 0          # extra adverse slippage per fill, in points
+random_slippage_points = 0   # stress runs: uniform 0..N extra adverse points per fill
+spread_mult = 1.0            # stress runs: widen every quote around its mid (e.g. 1.5)
+
+[risk]
+risk_per_trade_pct = 0.5     # hard cap 2.0, enforced in code
+daily_loss_limit_pct = 2.0   # incl. floating P&L; resets at the 17:00 New York rollover
+max_drawdown_pct = 10.0      # kill switch, persisted; manual reset only
+max_open_per_symbol = 1
+max_open_total = 2
+max_trades_per_day = 6
+max_leverage = 30            # effective notional / equity cap, whatever Exness allows
+spread_filter_mult = 3.0     # skip entry if spread > mult x rolling median spread
+flat_buffer_min = 15         # flat this many minutes before rollover
+friday_flat_buffer_min = 30
+
+[scalper]                    # bot/live/scalper.py: trades held about 1 second (owner, 2026-11-28)
+symbol = "BTCUSDm"           # 24/7 at Exness (owner, 2026-11-28: trade bitcoin); gold: --symbol XAUUSDm
+hold_s = 1.0                 # seconds each trade is held, from fill to close request
+mode = "momentum"            # "momentum" (with the move) or "fade" (against it)
+lookback_s = 5.0             # move = mid now - mid lookback_s ago
+k_spread = 2.0               # enter only when |move| >= k_spread x current spread
+sl_spread_mult = 5.0         # broker-side stop-loss distance, in spreads (every order needs one)
+volume = 0.01                # lots per trade; never more than risk_per_trade_pct allows
+decision_every_s = 1.0       # look for an entry once per second
+cooldown_s = 5.0             # wait after each exit
+max_trades_per_day = 100     # replaces [risk] max_trades_per_day for the scalper only
+max_quote_age_s = 5.0        # no new tick for this long: no entry
+warmup_s = 300               # collect this much quote history (median spread) before trading
+order_expiry_s = 1           # ExecutorEA rejects an open older than this (whole seconds; stale momentum is worthless)
+deadline_grace_s = 1         # EA deadline = latest possible fill + hold_s + this: MT5 closes it ~4 s after entry if Python died
+after_rollover_min = 10      # no entries this long after the 17:00 New York rollover (wide spreads)
+check_every_s = 2.0          # equity / limits / position reconciliation while flat
+poll_s = 0.05                # pause between quote requests (each request also waits for BridgeEA)
+max_close_attempts = 5       # then stop new entries; ExecutorEA's deadline closes the position
+
+[validation]
+holdout_start = "2026-05-01" # untouched until one candidate is frozen
+data_start = "2021-01-01"
+data_end = "2026-11-01"

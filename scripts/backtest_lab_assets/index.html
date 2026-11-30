@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backtest lab</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<aside>
+  <h1>Backtest lab</h1>
+  <form id="form" autocomplete="off">
+    <label>Strategy <select id="strategy"></select></label>
+    <p id="about" class="hint"></p>
+    <div class="two">
+      <label>Symbol <select id="symbol"></select></label>
+      <label>Session <select id="session"></select></label>
+    </div>
+    <label id="modeRow">Mode <select id="mode"></select></label>
+    <label>Period <select id="preset"></select></label>
+    <div class="two">
+      <label>First day <input id="start" type="date" required></label>
+      <label>Last day <input id="end" type="date" required></label>
+    </div>
+    <details id="paramBox" open>
+      <summary>Strategy settings</summary>
+      <div id="params"></div>
+      <button type="button" id="resetParams" class="quiet">Reset to defaults</button>
+    </details>
+    <details>
+      <summary>Money and costs</summary>
+      <label>Starting balance <input id="equity" type="number" min="10" step="any" required></label>
+      <label>Risk per trade (%) <input id="risk_pct" type="number" min="0.01" step="any" required></label>
+      <label>Spread (x recorded) <input id="spread_mult" type="number" step="any" required></label>
+      <label>Order delay (ms) <input id="latency_ms" type="number" step="1" required></label>
+      <label>Extra slippage (points) <input id="slippage_points" type="number" step="any" required></label>
+    </details>
+    <label class="check"><input id="kill_switch" type="checkbox" checked> <span id="killLabel"></span></label>
+    <button id="run" type="submit">Run backtest</button>
+    <p id="status" role="status"></p>
+  </form>
+</aside>
+
+<main id="main">
+  <section id="empty">
+    <h2>Run a backtest to see it here</h2>
+    <p>Trades are simulated on the recorded Exness bid and ask ticks, with the real spreads.
+       Every run is saved in the trial log.</p>
+  </section>
+
+  <section id="results" hidden>
+    <h2 id="title"></h2>
+    <div id="notes"></div>
+    <dl id="tiles"></dl>
+
+    <div class="bar">
+      <div id="tfs" role="group" aria-label="Chart timeframe"></div>
+      <div class="nav">
+        <button type="button" id="prev">Previous trade</button>
+        <span id="tradeInfo"></span>
+        <button type="button" id="next">Next trade</button>
+      </div>
+    </div>
+    <p id="ohlc" class="readout">&nbsp;</p>
+    <div id="chart"></div>
+    <p class="hint">Candles are bid prices, times are UTC. Arrow = entry (up: buy, down: sell), circle = exit.
+       Buys fill at the ask, so a buy entry can sit one spread above the candle.</p>
+
+    <h3>Balance after each closed trade</h3>
+    <p id="eqRead" class="readout">&nbsp;</p>
+    <div id="equityChart"></div>
+    <h3>Drawdown from the highest closed balance (%)</h3>
+    <div id="ddChart"></div>
+
+    <div class="split">
+      <div>
+        <h3>By year</h3>
+        <div class="scroll"><table id="years"></table></div>
+      </div>
+      <div>
+        <h3>Details</h3>
+        <div class="scroll"><table id="details"></table></div>
+      </div>
+      <div>
+        <h3>Runs in this window</h3>
+        <div class="scroll"><table id="history"></table></div>
+      </div>
+    </div>
+
+    <div class="bar"><h3>Trades</h3><a id="csv" download>Download CSV</a></div>
+    <div class="scroll tall"><table id="trades"></table></div>
+  </section>
+
+  <footer>
+    Charts drawn with TradingView Lightweight Charts™, Copyright © 2025 TradingView, Inc.
+    <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">https://www.tradingview.com/</a>
+    (<a href="/vendor/LICENSE.txt" target="_blank">Apache 2.0</a>). All prices come from your own Exness tick files.
+  </footer>
+</main>
+<script src="/vendor/lightweight-charts.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

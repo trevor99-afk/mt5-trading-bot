@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+/data/
+/state/
+/secrets/
+/reports/
+*.env
+.env*
+config/*.local.toml
+.claude/
+.pytest_cache/
+*.lock

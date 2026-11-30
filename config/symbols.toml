@@ -1,0 +1,32 @@
+# Per-symbol contract specs used by the simulator and the risk engine.
+#
+# verified = false means the value is a common default, NOT yet checked against
+# the owner's live Exness MT5 symbol specification (Market Watch > Specification,
+# or SymbolInfo in MQL5). M2b replaces these with values exported from MT5.
+#
+# Exness symbol suffixes by account type: "m" = Standard, "c" = Standard Cent,
+# none = Pro / Raw Spread / Zero (separate tick archives exist for each).
+
+[XAUUSDm]
+description = "Gold vs USD, Standard account"
+contract_size = 100          # troy ounces per 1.00 lot
+digits = 3
+point = 0.001
+volume_min = 0.01
+volume_step = 0.01
+volume_max = 200.0
+profit_currency = "USD"
+margin_currency = "USD"      # gold margin is quoted per lot in USD terms
+verified = false
+
+[EURUSDm]
+description = "Euro vs USD, Standard account"
+contract_size = 100000       # euros per 1.00 lot
+digits = 5
+point = 0.00001
+volume_min = 0.01
+volume_step = 0.01
+volume_max = 200.0
+profit_currency = "USD"
+margin_currency = "EUR"
+verified = false
