@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from bot.config import RISK_PER_TRADE_HARD_CAP_PCT, SymbolSpec
-from bot.files import replace_file
+from bot.files import RETRY_S, replace_file
 
 
 @dataclass
@@ -26,12 +26,12 @@ class RiskState:
     killed: bool = False
     killed_reason: str = ""
 
-    def save(self, path: Path) -> None:
+    def save(self, path: Path, retry_s: float = RETRY_S) -> None:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(asdict(self), indent=2))
-        replace_file(tmp, path)
+        replace_file(tmp, path, retry_s)
 
     @classmethod
     def load(cls, path: Path) -> "RiskState":

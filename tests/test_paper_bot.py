@@ -237,7 +237,7 @@ def test_spam_launchers_start_the_paper_program_only():
 
 def test_a_busy_state_or_log_file_does_not_end_a_paper_run(tmp_path, monkeypatch, capsys):
     sc, br, clk = make(tmp_path)
-    monkeypatch.setattr(paper.Scalper, "save", lambda self: (_ for _ in ()).throw(PermissionError("held")))
+    monkeypatch.setattr(paper.Scalper, "save", lambda self, r=1.0: (_ for _ in ()).throw(PermissionError("held")))
     real, n = paper.Scalper.log, []
 
     def log(self, event, **d):

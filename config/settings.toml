@@ -39,7 +39,7 @@ volume = 0.01                # lots per trade; never more than risk_per_trade_pc
 decision_every_s = 1.0       # look for an entry once per second
 cooldown_s = 5.0             # wait after each exit
 max_trades_per_day = 100     # replaces [risk] max_trades_per_day for the scalper only
-max_quote_age_s = 5.0        # no new tick for this long: no entry
+max_quote_age_s = 1.0        # no new tick for this long: no entry (was 5.0: too old for a 1-second trade)
 warmup_s = 300               # collect this much quote history (median spread) before trading
 order_expiry_s = 1           # ExecutorEA rejects an open older than this (whole seconds; stale momentum is worthless)
 deadline_grace_s = 1         # EA deadline = latest possible fill + hold_s + this: MT5 closes it ~4 s after entry if Python died

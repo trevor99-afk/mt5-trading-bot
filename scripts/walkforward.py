@@ -30,6 +30,7 @@ from bot.strategies.daily_trend import DailyTrend  # noqa: E402
 from bot.strategies.orb import OpeningRangeBreakout  # noqa: E402
 from bot.strategies.pullback import TrendPullback  # noqa: E402
 from bot.strategies.pivot import DailyPivot  # noqa: E402
+from bot.validation.approval import write_gate_record  # noqa: E402
 from bot.validation.gate import evaluate_gate  # noqa: E402
 from bot.validation.trial_log import DEFAULT_TRIAL_LOG, count_trials, log_trial  # noqa: E402
 from bot.validation.walkforward import make_folds, walk_forward  # noqa: E402
@@ -180,6 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.equity != 10_000:
         out = out.with_name(f"{out.name}_equity{args.equity:.0f}")
     out.parent.mkdir(exist_ok=True)
+    write_gate_record(out.with_name(f"gate_{out.name}.json"), strategy_cls, wf.per_fold, gate, live)
     wf.per_fold.to_csv(f"{out}_folds.csv", index=False)
     wf.oos_trades.to_csv(f"{out}_oos_trades.csv", index=False)
     wf.train_scores.to_csv(f"{out}_train_scores.csv", index=False)

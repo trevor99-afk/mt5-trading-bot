@@ -367,7 +367,21 @@ inline long long HistoryOrderGetInteger(ulong, int) { return 0; }
 
 inline bool OrderSend(const MqlTradeRequest &rq, MqlTradeResult &rs) {
    bool opening = rq.action == TRADE_ACTION_DEAL && rq.position == 0;
-   if(rq.action == TRADE_ACTION_REMOVE) { rs.retcode = TRADE_RETCODE_REJECT; return false; }
+   if(rq.action == TRADE_ACTION_REMOVE) {
+      auto o = pending_orders();
+      FILE *f = fopen((g_sim + "\\orders.txt").c_str(), "wb");
+      for(auto &x : o) if(x.ticket != rq.order) fprintf(f, "%llu %lld %s %lld\n", x.ticket, x.magic, x.comment.c_str(), x.setup);
+      fclose(f);
+      rs.retcode = TRADE_RETCODE_DONE;
+      return true;
+   }
+   if(opening && fault("open_placed")) {            // accepted, not filled
+      sim_append("orders.txt", "4000 " + std::to_string(rq.magic) + " " + rq.comment.v + " " + std::to_string(sim_now()));
+      rs.retcode = TRADE_RETCODE_PLACED; rs.order = 4000;
+      return true;
+   }
+   if(!opening && fault("close_placed")) { rs.retcode = TRADE_RETCODE_PLACED; return true; }
+   if(!opening && fault("close_partial")) { rs.retcode = TRADE_RETCODE_DONE_PARTIAL; rs.price = rq.price; return true; }
    if(opening) {
       fault_crash("before_send");
       fault_delay("send");

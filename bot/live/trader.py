@@ -67,12 +67,13 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from bot.config import SymbolSpec, load_settings  # noqa: E402
-from bot.files import replace_file  # noqa: E402
+from bot.files import BLOCKED, blocked_reason, mark_blocked, replace_file  # noqa: E402
 from bot.live.open_ledger import OpenLedger  # noqa: E402
 from bot.mt5_bridge import DEFAULT_FILES_DIR, BridgeError, MT5Bridge  # noqa: E402
 from bot.risk.engine import RiskEngine, RiskState  # noqa: E402
 from bot.sessions import flat_deadline_utc, is_weekday_trading_day, trading_day_of  # noqa: E402
 from bot.strategies.base import Signal, Strategy  # noqa: E402
+from bot.validation.approval import approved  # noqa: E402
 from bot.strategies.orb import OpeningRangeBreakout  # noqa: E402
 
 STATE_DIR = ROOT / "state"
@@ -82,6 +83,7 @@ BAR_SECONDS = 300
 OPEN_TOKENS = 9                # "open" + 8 args; must equal OPEN_TOKENS in mql5/ExecutorEA.mq5
 EXEC_PROTOCOL = 2              # oldest ExecutorEA that may receive orders (older ones can execute one twice)
 EXEC_HEARTBEAT_MAX_AGE_S = 5.0
+LIMIT_SAVE_RETRY_S = 0.2       # closing positions must not wait long for a busy file
 SIGNAL_MAX_AGE_S = 90          # act only on signals from the bar that just closed
 ORDER_EXPIRY_S = 30            # ExecutorEA rejects the order after this
 
@@ -260,6 +262,8 @@ class LiveTrader:
         if acct.get("currency") != settings["account"]["currency"]:
             raise SystemExit(f"account currency {acct.get('currency')} != settings {settings['account']['currency']}")
         state = RiskState.load(self.risk_path) if self.risk_path.exists() else RiskState(peak_equity=float(acct["equity"]))
+        if blocked_reason(self.state_dir):
+            state.killed, state.killed_reason = True, blocked_reason(self.state_dir)
         self.risk = RiskEngine(settings["risk"], acct["currency"], state, settings["account"]["commission_per_lot_side"])
         self.seen: set[str] = set(json.loads(self.seen_path.read_text())) if self.seen_path.exists() else set()
         self.ledger = OpenLedger(self.state_dir)                  # refuses to start if its file is unreadable
@@ -317,10 +321,18 @@ class LiveTrader:
             self.risk.state.trades_today = max(self.risk.state.trades_today, int(rec.get("trades_today", 0)))
         kind = self.risk.check_equity(equity)
         if kind:
+            failed = None
+            try:                                    # on disk BEFORE closing: a crash must not forget it (Codex)
+                self.risk.state.save(self.risk_path, LIMIT_SAVE_RETRY_S)
+            except OSError as e:
+                failed = e
+                mark_blocked(self.state_dir, f"{kind} limit at equity {equity} could not be saved: {e}")
             self.log("kill_switch" if kind == "kill" else "daily_limit", equity=equity,
                      peak=self.risk.state.peak_equity, day_start=self.risk.state.day_start_equity)
             if not self.dry_run:
                 self.close_all("kill switch" if kind == "kill" else "daily loss limit")
+            if failed is not None:
+                raise failed
         self.save()
         return equity
 
@@ -586,6 +598,7 @@ def main(argv=None) -> int:
             st = RiskState.load(p)
             st.killed, st.killed_reason = False, ""
             st.save(p)
+        (STATE_DIR / BLOCKED).unlink(missing_ok=True)
         print("kill switch reset")
         return 0
     bridge, execu = MT5Bridge(timeout=10), ExecClient(timeout=10)
@@ -603,6 +616,13 @@ def main(argv=None) -> int:
                         alert=discord_alert if a.discord else None)
     if trader.risk.state.killed:
         return stop_if_killed(trader, a.dry_run)
+    if not a.dry_run:                                             # closing is always allowed, trading is not
+        good, why = approved(strategy.describe(), settings)
+        if not good:
+            trader.log("stop", reason=f"strategy refused: {why}")
+            trader.close()
+            print(f"REFUSED: {why}", file=sys.stderr)
+            return 4
     if a.once:
         trader.step()
         return 0

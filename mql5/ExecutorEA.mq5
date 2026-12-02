@@ -269,8 +269,8 @@ bool ClosePosition(const ulong ticket, string &why)
    rq.deviation = InpDeviationPts;
    rq.magic     = InpMagic;
    rq.type_filling = Filling(sym);
-   if(!OrderSend(rq, rs) || !Success(rs.retcode))
-     { why = "retcode " + IntegerToString(rs.retcode) + " " + rs.comment; return false; }
+   if(!OrderSend(rq, rs) || rs.retcode != TRADE_RETCODE_DONE)   // "placed" or "partial" is not closed
+     { why = "not closed: retcode " + IntegerToString(rs.retcode) + " " + rs.comment; return false; }
    why = "closed at " + DoubleToString(rs.price, (int)SymbolInfoInteger(sym, SYMBOL_DIGITS));
    return true;
   }

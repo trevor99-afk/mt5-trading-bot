@@ -11,6 +11,21 @@ import time
 from pathlib import Path
 
 RETRY_S = 1.0
+BLOCKED = "BLOCKED.txt"
+
+
+def mark_blocked(state_dir: Path, why: str) -> None:
+    """A tripped limit could not be saved: leave a note that stops the next start."""
+    try:
+        (Path(state_dir) / BLOCKED).write_text(why + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def blocked_reason(state_dir: Path) -> str:
+    """Not empty: treat the kill switch as tripped (the next start closes everything and refuses to trade)."""
+    p = Path(state_dir) / BLOCKED
+    return f"BLOCKED: a risk limit was hit but could not be saved ({p})" if p.exists() else ""
 
 
 def replace_file(tmp: Path | str, path: Path | str, retry_s: float = RETRY_S) -> None:

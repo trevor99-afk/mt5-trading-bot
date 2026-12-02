@@ -172,6 +172,29 @@ def test_deadline_is_enforced(w):
     assert w.until(lambda: not w.open_positions(), 5)
 
 
+@pytest.mark.parametrize("fault", ["close_placed", "close_partial"])
+def test_a_close_that_is_only_placed_or_partial_is_not_reported_as_closed(w, fault):
+    """External review, 2026-11-30: PLACED is not an executed order."""
+    w.start(0)
+    c = w.client()
+    r = c.send(*open_args("z1"))
+    w.fault(fault)
+    x = c.send("close", "z2", r["order"])
+    assert x["ok"] is False and "not closed" in x["error"] and w.open_positions()
+    assert c.send("closeall", "z3")["closed"] == 0
+    w.no_fault(fault)
+    assert c.send("close", "z4", r["order"])["ok"] and not w.open_positions()
+
+
+def test_an_open_that_is_only_placed_says_so_and_is_cancelled_at_its_deadline(w):
+    w.start(0)
+    w.fault("open_placed")
+    r = w.client().send(*open_args("z5", hold=3))
+    assert r["ok"] and r["placed_only"] is True and r["fill_price"] == 0 and not w.orders()
+    assert w.client().send("settle", "z5")["pending"] == 1
+    assert w.until(lambda: (w.sim / "orders.txt").read_text().strip() == "", 8)
+
+
 # ------------------------------------------------------------------ one request, one order
 @pytest.mark.parametrize("a,b", [(150, 400), (400, 150), (200, 200)])
 def test_two_instances_never_execute_one_request_twice(w, a, b):
@@ -584,6 +607,15 @@ def test_pipeline_refused_order_is_reported_only_when_proven(w, pt):
     w.start(0)
     code, out = pt()
     assert code == 1 and out["outcome"] == "never_sent" and not w.orders()
+
+
+def test_pipeline_placed_but_never_filled_is_a_fail(w, pt, monkeypatch):
+    monkeypatch.setattr("bot.live.open_ledger.HORIZON_S", 4)
+    monkeypatch.setattr("bot.live.open_ledger.LOOKUP_GAP_S", 0.5)
+    w.start(0)
+    w.fault("open_placed")
+    code, out = pt()
+    assert code == 1 and out["outcome"] == "not_found" and not w.orders()
 
 
 def test_pipeline_unknown_outcome_blocks_the_next_run(w, pt):

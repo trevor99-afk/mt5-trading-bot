@@ -37,7 +37,7 @@ SPAM = {"k_spread": 0.0, "cooldown_s": 0.0, "decision_every_s": 0.0, "max_trades
 SYMBOLS = ("BTCUSDm", "XAUUSDm")   # quoted in USD, so the printed $ amounts are right
 WAITING_FOR = {"warmup": "collecting prices first", "no_signal": "no quick price move",
                "halted": "startup safety pause (about 1 minute)", "cooldown": "5-second pause after a trade",
-               "stale_quote": "prices are not updating", "spread": "spread too wide", "weekend": "market closed",
+               "stale_quote": "prices are not updating", "spread": "spread too wide", "signal_gone": "the move was over before the trade", "weekend": "market closed",
                "market_closed": "market closed", "max_trades_per_day": "daily limit of paper trades reached",
                "near_rollover": "close to the daily rollover", "after_rollover": "just after the daily rollover"}
 
@@ -100,9 +100,9 @@ class PaperScalper(Scalper):
             print(f"{datetime.now():%H:%M:%S}  {line}", flush=True)
 
 
-    def save(self) -> None:
+    def save(self, retry_s: float = 1.0) -> None:
         try:
-            super().save()
+            super().save(retry_s)
         except OSError as e:                                 # paper only: nothing depends on this file
             print(f"(state not saved, trying again later: {e})", file=sys.stderr, flush=True)
 

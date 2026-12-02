@@ -53,7 +53,7 @@ TICK_DIR = ROOT / "data" / "ticks"
 DEV_FIRST, DEV_LAST = (2021, 1), (2026, 4)
 HOLDOUT_FIRST = (2026, 5)          # final holdout: never read
 MIN_FILE_AGE_S = 600               # skip files written in the last 10 minutes
-USD_PER_UNIT = {"XAUUSDm": 1.0, "EURUSDm": 1000.0}   # USD per 1.0 price move, 0.01 lot
+USD_PER_UNIT = {"XAUUSDm": 1.0, "EURUSDm": 1000.0, "BTCUSDm": 0.01}   # USD per 1.0 price move, 0.01 lot
 START_BALANCE = 500.0              # owner's demo balance (USD), for return / drawdown %
 
 STALE_S = 5

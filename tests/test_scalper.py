@@ -65,7 +65,7 @@ class Bridge:
 
 class Exec:
     def __init__(self):
-        self.sent = []
+        self.sent, self.br = [], None      # br: the Bridge whose position a successful close removes
         self.close_result = {"ok": True, "result": "closed at 2626.000"}
         self.open_result = None            # None: a normal fill (order ticket 777)
         self.on_open = None                # hook(parts), e.g. to make the position appear in MT5
@@ -79,6 +79,8 @@ class Exec:
                 return self.open_result
             return {"ok": True, "fill_price": 2626.10, "order": 777, "volume": float(parts[4]), "send_ms": 90.0}
         if parts[0] == "close":
+            if self.close_result.get("ok") and self.br is not None:
+                self.br.pos = [p for p in self.br.pos if str(p.get("ticket")) != str(parts[2])]
             return self.close_result
         return {"ok": True, "closed": 0, "still_open": 0}
 
@@ -94,6 +96,7 @@ def make(tmp_path, clk=None, dry_run=False, equity=500.0, mode=DEMO, spec=None, 
          **over):
     clk = clk or Clk()
     br, ex = Bridge(clk, equity, mode), Exec()
+    ex.br = br
     if spec is not None:
         br.spec = lambda sym: spec
     sc = Scalper(load_settings(), br, ex, symbol=symbol, state_dir=tmp_path, dry_run=dry_run, clock=clk.now,
@@ -205,9 +208,14 @@ def test_cooldown_after_each_trade(tmp_path):
 def test_position_already_closed_by_mt5_is_accepted(tmp_path):
     sc, br, ex, clk = make(tmp_path)
     br.mid = rising
+    ex.on_open = lambda p: br.pos.append({"ticket": 777, "symbol": "XAUUSDm", "volume": 0.01, "magic": MAGIC,
+                                          "price_open": 2626.1, "comment": f"b:{p[1]}:{p[8]}"})
     ex.close_result = {"ok": False, "error": "no such position"}
     run_until_open(sc, clk, ex)
-    clk.t += 1.0
+    clk.t += 0.3
+    sc.step()                                                            # seen in MT5 ...
+    br.pos = []                                                          # ... then its stop-loss was hit
+    clk.t += 0.7
     sc.step()
     assert sc.trade is None and events(tmp_path, "closed_by_mt5")[0]["pnl_usd"] is None
 
@@ -497,6 +505,7 @@ class SlowMT5:
 
     def __init__(self, sc, br, ex, clk):
         self.sc, self.br, self.clk = sc, br, clk
+        ex.br = None                                                      # this stub removes positions itself
         self.fill = self.close_sent = None
         self.lookups, self.hang, self.crash = [], False, False
         self._send, self._positions = ex.send, br.positions
@@ -602,16 +611,18 @@ def test_kill_switch_state_is_on_disk_even_if_closing_fails(tmp_path):
     assert RiskState.load(tmp_path / "risk.json").killed
 
 
-def live_main(monkeypatch, tmp_path, age=0.0, **heartbeat):
-    """scalper.main() with the real ExecClient on a heartbeat file, and no MT5 behind it."""
-    import json as _json
-    import os as _os
-    import bot.live.scalper as scalper_mod
+def ready_heartbeat(tmp_path, age=0.0, **heartbeat):
+    import os
     hb = tmp_path / "exec" / "heartbeat.json"
     hb.parent.mkdir()
-    hb.write_text(_json.dumps({"demo": True, "algo_trading": True, "protocol": 2, **heartbeat}))
+    hb.write_text(json.dumps({"demo": True, "algo_trading": True, "protocol": 2, **heartbeat}))
     t = hb.stat().st_mtime - age
-    _os.utime(hb, (t, t))
+    os.utime(hb, (t, t))
+
+
+def live_main(monkeypatch, tmp_path, age=0.0, **heartbeat):
+    """scalper.main() with the real ExecClient on a heartbeat file, and no MT5 behind it."""
+    ready_heartbeat(tmp_path, age, **heartbeat)
     real = scalper_mod.ExecClient
     monkeypatch.setattr(scalper_mod, "ExecClient", lambda timeout: real(tmp_path, timeout))
     monkeypatch.setattr(scalper_mod, "MT5Bridge", lambda timeout: None)
@@ -719,6 +730,7 @@ def test_close_answered_duplicate_id_is_verified_not_believed(tmp_path):
     sc, br, ex, clk = make(tmp_path)
     br.mid = rising
     run_until_open(sc, clk, ex)
+    sc.trade.seen = True                                                 # MT5 had shown the position
     ex.close_result = {"ok": False, "error": "bad or duplicate id"}      # it did close
     clk.t += 1.0
     sc.step()

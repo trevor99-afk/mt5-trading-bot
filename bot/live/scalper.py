@@ -53,6 +53,7 @@ sys.path.insert(0, str(ROOT))
 import pandas as pd  # noqa: E402
 
 from bot.config import SymbolSpec, load_settings  # noqa: E402
+from bot.files import BLOCKED, blocked_reason, mark_blocked  # noqa: E402
 from bot.live.open_ledger import OpenLedger  # noqa: E402
 from bot.live.trader import (DAY_KEYS, MAGIC, ExecClient, in_trade_session, now_utc, open_request,  # noqa: E402
                              try_lock, unlock)
@@ -60,6 +61,7 @@ from bot.mt5_bridge import BridgeError, MT5Bridge  # noqa: E402
 from bot.risk.engine import RiskEngine, RiskState  # noqa: E402
 from bot.sessions import flat_deadline_utc, is_weekday_trading_day, rollover_utc, trading_day_of  # noqa: E402
 from bot.strategies.scalp import MODES, Quote, QuoteBuffer, tick_signal  # noqa: E402
+from bot.validation.approval import approved  # noqa: E402
 
 STATE_DIR = ROOT / "state" / "scalper"
 DEMO = "ACCOUNT_TRADE_MODE_DEMO"
@@ -83,10 +85,22 @@ class OpenTrade:
     volume: float
     entry: float          # fill price (dry run: the quote at the decision)
     sl: float
-    opened: float         # monotonic seconds when the fill was reported
+    opened: float         # monotonic seconds of the fill (estimated: see decide())
     close_at: float       # monotonic seconds when the close is due
     failures: int = 0
     confirmed: bool = False   # position ticket looked up by its comment (Codex review)
+    seen: bool = False        # MT5 showed this position at least once
+    exit_price: float | None = None   # from the answer that reported the close
+    deadline: float = 0.0     # monotonic time of ExecutorEA's deadline for it
+
+
+def price(x) -> float | None:
+    """A real price, or None (0, NaN, text and missing values are not prices)."""
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and v > 0 else None
 
 
 class Scalper:
@@ -120,6 +134,8 @@ class Scalper:
         self.equity = float(acct["equity"])
         risk_cfg = {**settings["risk"], "max_trades_per_day": cfg["max_trades_per_day"], "max_open_per_symbol": 1}
         state = RiskState.load(self.risk_path) if self.risk_path.exists() else RiskState(peak_equity=self.equity)
+        if blocked_reason(self.state_dir):
+            state.killed, state.killed_reason = True, blocked_reason(self.state_dir)
         self.risk = RiskEngine(risk_cfg, acct["currency"], state, settings["account"]["commission_per_lot_side"])
         s = bridge.spec(self.symbol)
         self.spec = SymbolSpec(self.symbol, float(s["contract_size"]), int(s["digits"]), float(s["point"]),
@@ -163,13 +179,17 @@ class Scalper:
             except Exception:
                 pass
 
-    def save(self) -> None:
+    def describe(self) -> dict:
+        """The exact configuration, for the validation gate."""
+        return {"name": "scalp_1s", "symbol": self.symbol, **{k: v for k, v in sorted(self.cfg.items()) if k != "symbol"}}
+
+    def save(self, retry_s: float = 1.0) -> None:
         """Write the risk state if it changed (check() runs every second; each write can meet a virus scan)."""
         now = asdict(self.risk.state)
         if now == self._saved and self.risk_path.exists():
             return
         self._saved = None                                 # a failed write must be tried again
-        self.risk.state.save(self.risk_path)
+        self.risk.state.save(self.risk_path, retry_s=retry_s)
         self._saved = now
 
     def close(self) -> None:
@@ -207,12 +227,21 @@ class Scalper:
         self.equity = equity = float(acct["equity"])
         self.risk.new_day(trading_day_of(self.clock()).isoformat(), equity)
         kind = self.risk.check_equity(equity)
-        self.save()                                    # a tripped limit is on disk before anything can fail
+        failed = None
+        try:
+            self.save(0.2 if kind else 1.0)            # a tripped limit is on disk before anything can fail
+        except OSError as e:
+            if not kind:
+                raise
+            failed = e
+            mark_blocked(self.state_dir, f"{kind} limit at equity {equity} could not be saved: {e}")
         if kind:
             self.log("kill_switch" if kind == "kill" else "daily_limit", equity=equity,
                      peak=self.risk.state.peak_equity, day_start=self.risk.state.day_start_equity)
             if not self.dry_run:
                 self._close_positions(self.my_positions(), "kill switch" if kind == "kill" else "daily loss limit")
+        if failed is not None:
+            raise failed
         return kind
 
     def my_positions(self) -> list[dict]:
@@ -314,6 +343,13 @@ class Scalper:
         bid, ask, spread = last.bid, last.ask, last.spread
         base = {"symbol": self.symbol, "side": side, "bid": bid, "ask": ask}
         self.refresh_account()                         # fresh equity right before the order (Copilot review)
+        last = self.poll()                             # ... and a fresh price: that request took a while
+        if self.tick_age() > c["max_quote_age_s"]:
+            return self._reject(base, "stale_quote")
+        if tick_signal(self.buf, last.t + self.tick_age(), c["lookback_s"], c["k_spread"], c["mode"]) != side:
+            return self._reject(base, "signal_gone")
+        bid, ask, spread = last.bid, last.ask, last.spread
+        base = {"symbol": self.symbol, "side": side, "bid": bid, "ask": ask}
         reason = self.risk.check_entry(self.n_open_symbol, self.n_open_total, spread, self.buf.median_spread())
         if reason:
             return self._reject(base, reason)
@@ -345,9 +381,13 @@ class Scalper:
         deadline = expiry + 1 + int(math.ceil(c["hold_s"])) + int(c["deadline_grace_s"])
         self.risk.state.trades_today += 1              # counted when sent: an unanswered open may still fill
         self.save()
+        sent = self.mono()
         res = self.exec.send(*open_request(sid, self.symbol, side, volume, sl, 0.0, expiry, deadline, self.spec))
-        if not res.get("ok"):
-            self.log("open_failed", **order, error=res.get("error"), retcode=res.get("retcode"))
+        fill = price(res.get("fill_price"))
+        if not res.get("ok") or res.get("placed_only") or fill is None:
+            # "placed" is accepted, not filled: it may fill later or never. Same rule as a lost answer.
+            self.log("open_failed", **order, retcode=res.get("retcode"), error=res.get("error")
+                     or ("order placed, not filled" if res.get("placed_only") else "answer without a fill price"))
             self.cooldown_until = self.mono() + c["cooldown_s"]
             # No answer proves that nothing traded: a timeout may hide a fill, and a second ExecutorEA can
             # overwrite a fill's answer with any rejection. Never refund; verify in MT5 before going on.
@@ -356,10 +396,11 @@ class Scalper:
             self.log("halted", reason=self.halted, note="no entries until MT5 shows no scalper position "
                      "after the EA deadline; a late fill is closed as a stray position")
             return "open_failed"
-        opened = self.mono()
-        fill = float(res.get("fill_price") or entry)
+        # the broker filled it about half of OrderSend's round trip before ExecutorEA could answer
+        now_m, lag = self.mono(), price(res.get("send_ms")) or 0.0
+        opened = max(sent, now_m - lag / 2000)
         self.trade = OpenTrade(sid, int(res.get("order") or 0), side, float(res.get("volume") or volume), fill, sl,
-                               opened, opened + c["hold_s"])
+                               opened, opened + c["hold_s"], deadline=now_m + deadline - self.clock().timestamp())
         self.log("open", **order, ticket=self.trade.ticket, fill_price=fill, deadline_utc=deadline,
                  slippage_points=round(side * (fill - entry) / pt, 1), send_ms=res.get("send_ms"))
         return ""
@@ -387,7 +428,7 @@ class Scalper:
             self.log("error", error=f"position lookup for {tr.sid} failed: {e}")
             return                                     # retried on the next step of the hold
         if p is not None:
-            tr.confirmed = True
+            tr.confirmed = tr.seen = True
             if int(p["ticket"]) != tr.ticket:
                 self.log("ticket_corrected", signal_id=tr.sid, order=tr.ticket, position=int(p["ticket"]))
                 tr.ticket = int(p["ticket"])
@@ -419,29 +460,48 @@ class Scalper:
         error = str(res.get("error", ""))
         if res.get("ok"):
             m = CLOSED_AT.search(str(res.get("result", "")))
-            self._finish(tr, float(m.group(1)) if m else None, "close")
-            return
-        if "no such position" in error:
+            tr.exit_price = (price(m.group(1)) if m else None) or tr.exit_price
+            self._verify_closed(tr, "close reported", reported=True)
+        elif "no such position" in error:              # wrong ticket, or the stop-loss / EA deadline came first
+            self._verify_closed(tr, error, reported=tr.exit_price is not None)
+        else:
+            self._close_failed(tr, error)
+
+    def _verify_closed(self, tr: OpenTrade, what: str, reported: bool) -> None:
+        """A trade is over only when MT5 no longer shows its position."""
+        p = None
+        for _ in range(3):                             # MT5's list may lag behind the close by a moment
             try:
                 with self._bridge_timeout(1.0):
-                    p = self._find_position(tr.sid)    # wrong ticket? (order ticket != position ticket)
+                    p = self._find_position(tr.sid)
             except BridgeError as e:
-                self._close_failed(tr, f"{error}; position lookup failed: {e}")
-                return
-            if p is not None and int(p["ticket"]) != tr.ticket:
+                return self._close_failed(tr, f"{what}; position lookup failed: {e}")
+            if p is None:
+                break
+            tr.seen = True
+            if int(p["ticket"]) != tr.ticket:
                 self.log("ticket_corrected", signal_id=tr.sid, order=tr.ticket, position=int(p["ticket"]))
                 tr.ticket = int(p["ticket"])
                 tr.close_at = self.mono()              # close it on the next step
                 return
-            self._finish(tr, None, "closed_by_mt5")    # its stop-loss or the EA deadline came first
-            return
-        self._close_failed(tr, error)
+        if p is not None:
+            self._close_failed(tr, f"{what}, but the position is still open")
+        elif reported:
+            self._finish(tr, tr.exit_price, "close")
+        elif tr.seen:
+            self._finish(tr, None, "closed_by_mt5")
+        else:                                          # never seen: it may still appear, so this proves nothing
+            self._finish(tr, None, "unverified")
+            self.halted = f"trade {tr.sid} was never visible in MT5"
+            self.halt_until = max(self.halt_until, tr.deadline + 2)
+            self.log("halted", reason=self.halted, note="no entries until MT5 shows no scalper position after its deadline")
 
     def _close_failed(self, tr: OpenTrade, error: str) -> None:
         tr.failures += 1
         self.log("close_failed", signal_id=tr.sid, ticket=tr.ticket, attempt=tr.failures, error=error)
         if tr.failures >= self.cfg["max_close_attempts"]:
             self.halted = f"close of ticket {tr.ticket} failed {tr.failures} times"
+            self.halt_until = max(self.halt_until, tr.deadline + 2)
             self.log("halted", reason=self.halted, note="ExecutorEA closes it at its deadline; "
                      "no new entries until MT5 shows it gone")
             self.trade = None
@@ -528,6 +588,7 @@ def main(argv=None) -> int:
             st = RiskState.load(p)
             st.killed, st.killed_reason = False, ""
             st.save(p)
+        (STATE_DIR / BLOCKED).unlink(missing_ok=True)
         print("scalper kill switch reset")
         return 0
     overrides = {k: v for k, v in {"hold_s": a.hold, "mode": a.mode}.items() if v is not None}
@@ -551,6 +612,12 @@ def main(argv=None) -> int:
                 sc._close_positions(sc.my_positions(), "kill switch tripped (startup)")
             sc.log("stop", reason="kill switch is tripped; run --reset-kill-switch after review")
             return 3
+        if not a.dry_run:                              # closing is always allowed, trading is not
+            good, why = approved(sc.describe(), settings)
+            if not good:
+                sc.log("stop", reason=f"strategy refused: {why}")
+                print(f"REFUSED: {why}", file=sys.stderr)
+                return 4
         return sc.run(a.minutes)
     finally:
         sc.close()

@@ -72,7 +72,7 @@ def test_scalper_writes_its_state_only_when_it_changed(tmp_path, monkeypatch):
     sc, br, clk = make(tmp_path)
     writes = []
     real = RiskState.save
-    monkeypatch.setattr(RiskState, "save", lambda self, p: (writes.append(1), real(self, p)))
+    monkeypatch.setattr(RiskState, "save", lambda self, p, **k: (writes.append(1), real(self, p, **k)))
     run(sc, clk, 2)
     assert sc.stats["trades"] >= 1 and 1 <= len(writes) <= sc.stats["trades"] + 3
     assert RiskState.load(sc.risk_path) == sc.risk.state
@@ -84,7 +84,7 @@ def test_scalper_retries_a_failed_write(tmp_path, monkeypatch):
     sc, br, clk = make(tmp_path)
     save = lambda: paper.Scalper.save(sc)
     real = RiskState.save
-    monkeypatch.setattr(RiskState, "save", lambda self, p: (_ for _ in ()).throw(PermissionError("held")))
+    monkeypatch.setattr(RiskState, "save", lambda self, p, **k: (_ for _ in ()).throw(PermissionError("held")))
     with pytest.raises(PermissionError):
         save()
     monkeypatch.setattr(RiskState, "save", real)
